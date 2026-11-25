@@ -21,7 +21,8 @@ class LocalTranslateException(message: String) : Exception(message)
 data class DecodedImage(val rgb: ByteArray, val width: Int, val height: Int)
 
 /**
- * 本地 GGUF 模型的推理器，模型由 [LocalModelCatalog] 决定（当前是 TranslateGemma 4B / Index-Translate 2B）。
+ * 本地 GGUF 模型的推理器，模型由 [LocalModelCatalog] 决定
+ * （当前是 TranslateGemma 4B / Index-Translate 2B / Hy-MT3 1.8B）。
  *
  * 懒加载：第一次翻译时才 `ensureLoaded()` → `nativeLoad()`，之后复用 handle；
  * 用户在设置里改了加速方式时，[reloadForBackendChange] 会在 [Mutex] 内立即卸掉旧 handle
@@ -79,6 +80,9 @@ class LocalTranslator private constructor(context: Context) {
 
                         LocalModelPromptStyle.INDEX_TRANSLATE ->
                             buildIndexTranslatePrompt(text.trim(), targetCode)
+
+                        LocalModelPromptStyle.HY_MT3 ->
+                            buildHyMt3Prompt(text.trim(), targetCode)
                     }
                     val loaded = ensureHandle(spec, withVision = false)
                     val raw = try {
@@ -369,12 +373,12 @@ private val LANGUAGE_NAMES: Map<String, String> = mapOf(
 internal fun englishLanguageName(code: String): String = LANGUAGE_NAMES[code] ?: code
 
 /**
- * App 语言代码 → Index-Translate 提示词里用的中文语言名。
+ * App 语言代码 → 提示词里用的中文语言全名，Index-Translate 与 Hy-MT3 共用这一套写法。
  *
- * 该模型训练时用的是中文语言全名，写英文名会明显掉质量；繁简在提示词里也要区分，
+ * 这两个模型训练时用的都是中文语言全名，写英文名会明显掉质量；繁简在提示词里也要区分，
  * 否则 zh-TW 会被译成简体。未列出的代码原样使用。
  */
-private val INDEX_LANGUAGE_NAMES: Map<String, String> = mapOf(
+private val CHINESE_LANGUAGE_NAMES: Map<String, String> = mapOf(
     "zh-CN" to "中文",
     "zh-TW" to "繁体中文",
     "en" to "英语",
@@ -397,7 +401,7 @@ private val INDEX_LANGUAGE_NAMES: Map<String, String> = mapOf(
     "uk" to "乌克兰语",
 )
 
-internal fun indexLanguageName(code: String): String = INDEX_LANGUAGE_NAMES[code] ?: code
+internal fun chineseLanguageName(code: String): String = CHINESE_LANGUAGE_NAMES[code] ?: code
 
 /**
  * 源语言启发式检测：TranslateGemma 要求必须给出源语言，而 App 不要求用户选源语言。
@@ -474,10 +478,24 @@ internal fun buildLocalPrompt(text: String, sourceCode: String, targetCode: Stri
  */
 internal fun buildIndexTranslatePrompt(text: String, targetCode: String): String =
     "<|im_start|>user\n" +
-        "请将以下文本翻译为${indexLanguageName(targetCode)}，直接输出翻译结果，不要进行任何解释：\n\n" +
+        "请将以下文本翻译为${chineseLanguageName(targetCode)}，直接输出翻译结果，不要进行任何解释：\n\n" +
         "$text<|im_end|>\n" +
         "<|im_start|>assistant\n" +
         "<think>\n\n</think>\n\n"
+
+/**
+ * Hy-MT3（混元翻译）官方 chat template 在「单条 user 消息 + add_generation_prompt」下的展开形式，
+ * 必须逐字一致：模板里这几段之间没有任何换行或空格，多一个字符都会改变生成起点。
+ *
+ * 开头的 `<｜hy_begin▁of▁sentence｜>` 必须由 Kotlin 侧拼进来 —— 该 GGUF 元数据是
+ * `add_bos_token=false`，llama.cpp 不会自动补 BOS。`｜` 是 U+FF5C 全角竖线、`▁` 是 U+2581，
+ * 都不是普通 ASCII 字符，改动前请对照官方模板逐字节核对。
+ */
+internal fun buildHyMt3Prompt(text: String, targetCode: String): String =
+    "<｜hy_begin▁of▁sentence｜><｜hy_User｜>" +
+        "将以下文本翻译为${chineseLanguageName(targetCode)}，注意只需要输出翻译后的结果，不要额外解释：\n\n" +
+        "$text" +
+        "<｜hy_Assistant｜>"
 
 /** 图片在提示词里的占位符；native 侧会把它替换成真正的图片 marker（见 [LlamaBridge.nativeGenerateImage]）。 */
 internal const val IMAGE_PROMPT_PLACEHOLDER = "__IMAGE__"
@@ -497,7 +515,7 @@ internal fun buildIndexTranslateImagePrompt(
     return buildString {
         append("<|im_start|>user\n")
         append(IMAGE_PROMPT_PLACEHOLDER).append('\n')
-        append("请将图片中的文本翻译为${indexLanguageName(targetCode)}，直接输出翻译结果，不要进行任何解释。")
+        append("请将图片中的文本翻译为${chineseLanguageName(targetCode)}，直接输出翻译结果，不要进行任何解释。")
         if (extra.isNotEmpty()) append('\n').append(extra)
         append("<|im_end|>\n")
         append("<|im_start|>assistant\n")

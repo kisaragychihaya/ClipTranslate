@@ -10,7 +10,7 @@ import java.util.Locale
  * 才提供该模型。
  *
  * 门槛按模型分档而不是 8GiB 一刀切：TranslateGemma 4B 常驻约 3GB，8GiB 以下的机器跑起来会被
- * 系统反复杀进程；Index-Translate 2B 常驻约 1.5GB，4GiB 机型就能用。
+ * 系统反复杀进程；Index-Translate 2B 与 Hy-MT3 1.8B 常驻约 1.5GB，4GiB 机型就能用。
  * 设置页的本地模型卡片与翻译页的服务商列表只看 [isSupported]（任一模型可用），
  * 具体列出哪些模型由 [supportedModels] 决定。
  */

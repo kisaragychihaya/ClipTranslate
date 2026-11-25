@@ -66,7 +66,7 @@ private class OpenSourceComponent(
  * 组件清单的许可证名与链接都在 2026-11 逐一核对过：
  * llama.cpp 仓库根 LICENSE 是 MIT；miuix、AndroidX、Kotlin、kotlinx.coroutines 均为 Apache-2.0；
  * TranslateGemma-4B 的 ModelScope 模型页 License 字段为 `gemma`，模型卡徽标指向
- * Google 的 Gemma 使用条款（以模型页说明为准）；Index-Translate-2B 的模型页标注为 Apache-2.0。
+ * Google 的 Gemma 使用条款（以模型页说明为准）；Index-Translate-2B 与 Hy-MT3-1.8B 的模型页都标注为 Apache-2.0。
  */
 private val OPEN_SOURCE_COMPONENTS = listOf(
     OpenSourceComponent(
@@ -88,6 +88,11 @@ private val OPEN_SOURCE_COMPONENTS = listOf(
         name = "Index-Translate-2B（GGUF）",
         license = "Apache-2.0",
         url = "https://www.modelscope.cn/models/IndexTeam/Index-Translate-2B-GGUF",
+    ),
+    OpenSourceComponent(
+        name = "Hy-MT3-1.8B（GGUF）",
+        license = "Apache-2.0",
+        url = "https://www.modelscope.cn/models/Tencent-Hunyuan/Hy-MT3-1.8B-GGUF",
     ),
 )
 
@@ -149,7 +154,8 @@ fun AboutScreen(onBack: () -> Unit) {
                 Text(
                     text = "剪贴板或输入框里的文本一键翻译。支持 OpenAI 兼容在线接口，" +
                         "也能用本地 GGUF 模型离线翻译（llama.cpp 推理，可选高通 NPU / GPU 加速）：" +
-                        "TranslateGemma 4B 质量更好，Index-Translate 2B 更省内存。",
+                        "TranslateGemma 4B 质量更好，Index-Translate 2B 与 Hy-MT3 1.8B 更省内存" +
+                        "（Hy-MT3 1.8B 体积最小，是混元翻译专用模型）。",
                     style = MiuixTheme.textStyles.body2,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     textAlign = TextAlign.Center,

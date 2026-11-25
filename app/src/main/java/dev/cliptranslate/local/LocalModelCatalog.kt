@@ -10,6 +10,9 @@ enum class LocalModelPromptStyle {
 
     /** Index-Translate：Qwen3 风格 `<|im_start|>` 模板 + 中文语言全名，见 [buildIndexTranslatePrompt]。 */
     INDEX_TRANSLATE,
+
+    /** Hy-MT3（混元翻译）：`<｜hy_begin▁of▁sentence｜><｜hy_User｜>` 模板 + 中文语言全名，见 [buildHyMt3Prompt]。 */
+    HY_MT3,
 }
 
 /**
@@ -87,7 +90,7 @@ object LocalModelCatalog {
                 "resolve/master/Index-Translate-2B.Q4_K_M.gguf",
             sha256 = "044b313d29342bd3b2c77cbb64023ca0d209bd9b3247763f9d162767ef2d746a",
             sizeBytes = 1312164352L,
-            // 2B Q4_K_M 常驻约 1.5GB，4GiB 机型可用，是内存紧张设备唯一的本地选项。
+            // 2B Q4_K_M 常驻约 1.5GB，4GiB 机型可用；这一档只有它和 Hy-MT3 1.8B 跑得动。
             minTotalMemBytes = 4L * GIB,
             defaultMemoryThresholdGb = 2.0f,
             promptStyle = LocalModelPromptStyle.INDEX_TRANSLATE,
@@ -100,6 +103,20 @@ object LocalModelCatalog {
                 sha256 = "b100ca29aaf437461d0b22ada7492d5d2dfeaa15959e329c4267598ddebe446d",
                 sizeBytes = 361518144L,
             ),
+        ),
+        // 混元 Hy-MT3 1.8B：纯文本翻译模型（hunyuan-dense 架构），没有 mmproj 视觉附件。
+        LocalModelSpec(
+            id = "hy-mt3-1.8b",
+            displayName = "Hy-MT3 1.8B（Q4_K_M）",
+            fileName = "Hy-MT3-1.8B-Q4_K_M.gguf",
+            downloadUrl = "https://www.modelscope.cn/models/Tencent-Hunyuan/Hy-MT3-1.8B-GGUF/" +
+                "resolve/master/Hy-MT3-1.8B-Q4_K_M.gguf",
+            sha256 = "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942",
+            sizeBytes = 1348432160L,
+            // 1.8B Q4_K_M 常驻约 1.5GB，与 Index-Translate 2B 同档，4GiB 机型可用。
+            minTotalMemBytes = 4L * GIB,
+            defaultMemoryThresholdGb = 2.0f,
+            promptStyle = LocalModelPromptStyle.HY_MT3,
         ),
     )
 

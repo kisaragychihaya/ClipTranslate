@@ -90,7 +90,7 @@ class ProviderRepository(context: Context) {
 
 ### local（package `dev.cliptranslate.local`）
 ```kotlin
-enum class LocalModelPromptStyle { GEMMA, INDEX_TRANSLATE }
+enum class LocalModelPromptStyle { GEMMA, INDEX_TRANSLATE, HY_MT3 }
 
 data class AttachmentSpec(                   // 可选附件（目前只有 Index-Translate 2B 的视觉投影 mmproj）
     val fileName: String, val downloadUrl: String,
@@ -149,7 +149,7 @@ class LocalTranslator {
 }
 ```
 - 加模型只改 `LocalModelCatalog`：下载、校验、机型过滤、设置页下拉、提示词分派全按目录走，不再有散落的硬编码常量。
-- native 侧只做裸 prompt 补全，chat template 由 Kotlin 侧展开（`GEMMA` / `INDEX_TRANSLATE` 两套，必须逐字一致）；图片走 `INDEX_TRANSLATE` 专用模板，prompt 里用 `__IMAGE__` 占位符表示图片位置。
+- native 侧只做裸 prompt 补全，chat template 由 Kotlin 侧展开（`GEMMA` / `INDEX_TRANSLATE` / `HY_MT3` 三套，必须逐字一致）；图片走 `INDEX_TRANSLATE` 专用模板，prompt 里用 `__IMAGE__` 占位符表示图片位置。
 - 内存判定分两层：`minTotalMemBytes` 决定机型能否列出该模型，`defaultMemoryThresholdGb` 决定加载前的可用内存预检阈值（用户自定义过阈值时以用户值为准）。
 - 「用哪个本地模型」只有 `LocalSettings.selectedModelId` 一个事实源：设置页下拉与翻译页服务商默认模型都读它，任一处改另一处立即跟着变。
 - 内置本地 Provider 的 `models` 只列「本机跑得动 且 `ModelState.Ready`」的模型（`ProviderRepository.builtinProviders`）；一个都没就绪时列表为空、`defaultModelId` 为 null，翻译页表现为下拉禁用 + 未选择模型 + 去设置下载提示。
