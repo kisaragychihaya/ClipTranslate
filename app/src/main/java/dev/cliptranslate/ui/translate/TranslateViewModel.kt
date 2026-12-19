@@ -26,6 +26,7 @@ import dev.cliptranslate.net.OpenAiException
 import dev.cliptranslate.ocr.ImageOverlayRenderer
 import dev.cliptranslate.ocr.OcrEngine
 import dev.cliptranslate.ocr.OcrException
+import dev.cliptranslate.ocr.OcrScript
 import dev.cliptranslate.platform.ClipboardHelper
 import dev.cliptranslate.platform.PhotoInput
 import kotlinx.coroutines.CancellationException
@@ -62,6 +63,8 @@ data class TranslateUiState(
     val translatedBlocks: List<MergedTextBlock> = emptyList(),
     /** 译图卡片是否切换显示原图。 */
     val showOriginalImage: Boolean = false,
+    /** 当前选中的 PP-OCRv5 识别语言包。 */
+    val ocrScript: OcrScript = OcrScript.CJK_EN,
 ) {
     val currentProvider: Provider?
         get() = providers.firstOrNull { it.id == providerId }
@@ -89,6 +92,7 @@ class TranslateViewModel(application: Application) : AndroidViewModel(applicatio
                 targetCode = restoreTargetCode(),
                 providerId = prefs.getString(KEY_PROVIDER_ID, null),
                 modelId = prefs.getString(KEY_MODEL_ID, null),
+                ocrScript = OcrScript.fromId(prefs.getString(KEY_OCR_SCRIPT, null)),
             )
             next.copy(localModelReady = isLocalModelReady(next))
         }
@@ -233,6 +237,11 @@ class TranslateViewModel(application: Application) : AndroidViewModel(applicatio
         _state.update { it.copy(showOriginalImage = !it.showOriginalImage) }
     }
 
+    fun selectOcrScript(script: OcrScript) {
+        _state.update { it.copy(ocrScript = script, error = null) }
+        persistSelection()
+    }
+
     // --- 服务商 / 模型 ------------------------------------------------------
 
     fun refreshProviders() {
@@ -314,6 +323,7 @@ class TranslateViewModel(application: Application) : AndroidViewModel(applicatio
             translateImage(
                 sourceBitmap = sourceBitmap,
                 targetCode = targetCode,
+                ocrScript = snapshot.ocrScript,
                 provider = provider,
                 model = model,
                 isLocal = isLocal,
@@ -388,6 +398,7 @@ class TranslateViewModel(application: Application) : AndroidViewModel(applicatio
     private fun translateImage(
         sourceBitmap: Bitmap,
         targetCode: String,
+        ocrScript: OcrScript,
         provider: Provider,
         model: String,
         isLocal: Boolean,
@@ -409,6 +420,7 @@ class TranslateViewModel(application: Application) : AndroidViewModel(applicatio
                 // 1. PP-OCRv5 检测+识别（本地模型时识别完立即释放 OCR 权重，避免双引擎叠加内存）
                 val lines = OcrEngine.get(app).recognize(
                     bitmap = sourceBitmap,
+                    script = ocrScript,
                     releaseAfter = isLocal,
                 )
                 val blocks = withContext(Dispatchers.Default) {
@@ -599,6 +611,7 @@ class TranslateViewModel(application: Application) : AndroidViewModel(applicatio
             .putString(KEY_PROVIDER_ID, snapshot.providerId)
             .putString(KEY_MODEL_ID, snapshot.modelId)
             .putString(KEY_TARGET_CODE, snapshot.targetCode)
+            .putString(KEY_OCR_SCRIPT, snapshot.ocrScript.id)
             .apply()
     }
 
@@ -607,6 +620,7 @@ class TranslateViewModel(application: Application) : AndroidViewModel(applicatio
         const val KEY_PROVIDER_ID = "last_provider_id"
         const val KEY_MODEL_ID = "last_model_id"
         const val KEY_TARGET_CODE = "last_target_code"
+        const val KEY_OCR_SCRIPT = "last_ocr_script"
     }
 }
 

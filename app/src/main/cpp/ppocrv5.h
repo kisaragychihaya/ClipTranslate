@@ -32,7 +32,9 @@ public:
             const char * det_bin,
             const char * rec_param,
             const char * rec_bin,
-            bool use_fp16 = true);
+            const char * keys_asset,
+            bool det_fp16 = true,
+            bool rec_fp16 = true);
 
     void clear();
 
@@ -47,6 +49,12 @@ private:
 
     ncnn::Net det_net_;
     ncnn::Net rec_net_;
+    int det_in_idx_ = -1;
+    int det_out_idx_ = -1;
+    int rec_in_idx_ = -1;
+    int rec_out_idx_ = -1;
+    /** Non-empty when using an external multilingual dict asset (line 0 is CTC blank). */
+    std::vector<std::string> custom_dict_;
 };
 
 #endif  // CLIPTRANSLATE_PPOCRV5_H

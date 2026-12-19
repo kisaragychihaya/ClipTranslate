@@ -255,6 +255,52 @@ void affine_crop_rgb(
     }
 }
 
+bool load_dict_from_asset(
+        AAssetManager * mgr,
+        const char * asset_path,
+        std::vector<std::string> & out) {
+    out.clear();
+    AAsset * asset = AAssetManager_open(mgr, asset_path, AASSET_MODE_BUFFER);
+    if (asset == nullptr) {
+        return false;
+    }
+    const off64_t len = AAsset_getLength64(asset);
+    if (len <= 0) {
+        AAsset_close(asset);
+        return false;
+    }
+    std::string buf(static_cast<size_t>(len), '\0');
+    size_t offset = 0;
+    while (offset < static_cast<size_t>(len)) {
+        const int n = AAsset_read(asset, buf.data() + offset, static_cast<size_t>(len) - offset);
+        if (n <= 0) break;
+        offset += static_cast<size_t>(n);
+    }
+    AAsset_close(asset);
+    if (offset == 0) {
+        return false;
+    }
+    buf.resize(offset);
+
+    size_t start = 0;
+    while (start < buf.size()) {
+        size_t end = buf.find('\n', start);
+        if (end == std::string::npos) {
+            end = buf.size();
+        }
+        size_t line_end = end;
+        if (line_end > start && buf[line_end - 1] == '\r') {
+            --line_end;
+        }
+        out.emplace_back(buf.data() + start, line_end - start);
+        if (end == buf.size()) {
+            break;
+        }
+        start = end + 1;
+    }
+    return !out.empty();
+}
+
 }  // namespace
 
 bool PPOCRv5::load(
@@ -263,7 +309,9 @@ bool PPOCRv5::load(
         const char * det_bin,
         const char * rec_param,
         const char * rec_bin,
-        bool use_fp16) {
+        const char * keys_asset,
+        bool det_fp16,
+        bool rec_fp16) {
     if (mgr == nullptr || det_param == nullptr || det_bin == nullptr ||
         rec_param == nullptr || rec_bin == nullptr) {
         return false;
@@ -272,9 +320,9 @@ bool PPOCRv5::load(
     clear();
 
     det_net_.opt.num_threads = std::max(1, ncnn::get_big_cpu_count());
-    det_net_.opt.use_fp16_packed = use_fp16;
-    det_net_.opt.use_fp16_storage = use_fp16;
-    det_net_.opt.use_fp16_arithmetic = use_fp16;
+    det_net_.opt.use_fp16_packed = det_fp16;
+    det_net_.opt.use_fp16_storage = det_fp16;
+    det_net_.opt.use_fp16_arithmetic = det_fp16;
 
     if (det_net_.load_param(mgr, det_param) != 0) {
         clear();
@@ -287,9 +335,9 @@ bool PPOCRv5::load(
 
     // Recognition runs 1 thread per line because detect_and_recognize parallelizes across lines.
     rec_net_.opt.num_threads = 1;
-    rec_net_.opt.use_fp16_packed = use_fp16;
-    rec_net_.opt.use_fp16_storage = use_fp16;
-    rec_net_.opt.use_fp16_arithmetic = use_fp16;
+    rec_net_.opt.use_fp16_packed = rec_fp16;
+    rec_net_.opt.use_fp16_storage = rec_fp16;
+    rec_net_.opt.use_fp16_arithmetic = rec_fp16;
 
     if (rec_net_.load_param(mgr, rec_param) != 0) {
         clear();
@@ -300,12 +348,39 @@ bool PPOCRv5::load(
         return false;
     }
 
+    // Auto-resolve input/output blob indices so both `in0`/`out0` (default CJK/EN)
+    // and `input`/`output` (multilingual packs) work uniformly.
+    const auto & det_ins = det_net_.input_indexes();
+    const auto & det_outs = det_net_.output_indexes();
+    const auto & rec_ins = rec_net_.input_indexes();
+    const auto & rec_outs = rec_net_.output_indexes();
+    if (det_ins.empty() || det_outs.empty() || rec_ins.empty() || rec_outs.empty()) {
+        clear();
+        return false;
+    }
+    det_in_idx_ = det_ins[0];
+    det_out_idx_ = det_outs[0];
+    rec_in_idx_ = rec_ins[0];
+    rec_out_idx_ = rec_outs[0];
+
+    if (keys_asset != nullptr && keys_asset[0] != '\0') {
+        if (!load_dict_from_asset(mgr, keys_asset, custom_dict_)) {
+            clear();
+            return false;
+        }
+    }
+
     return true;
 }
 
 void PPOCRv5::clear() {
     det_net_.clear();
     rec_net_.clear();
+    det_in_idx_ = -1;
+    det_out_idx_ = -1;
+    rec_in_idx_ = -1;
+    rec_out_idx_ = -1;
+    custom_dict_.clear();
 }
 
 std::vector<OcrTextLine> PPOCRv5::detect_and_recognize(
@@ -351,7 +426,7 @@ std::vector<OcrTextLine> PPOCRv5::detect_and_recognize(
     ncnn::Mat out;
     {
         ncnn::Extractor ex = det_net_.create_extractor();
-        if (ex.input("in0", in_pad) != 0 || ex.extract("out0", out) != 0) {
+        if (ex.input(det_in_idx_, in_pad) != 0 || ex.extract(det_out_idx_, out) != 0) {
             return results;
         }
     }
@@ -599,7 +674,7 @@ void PPOCRv5::recognize_one(
     ncnn::Mat out;
     {
         ncnn::Extractor ex = rec_net_.create_extractor();
-        if (ex.input("in0", in) != 0 || ex.extract("out0", out) != 0) {
+        if (ex.input(rec_in_idx_, in) != 0 || ex.extract(rec_out_idx_, out) != 0) {
             return;
         }
     }
@@ -630,14 +705,21 @@ void PPOCRv5::recognize_one(
             continue;
         }
 
-        const int dict_id = best_idx - 1;
-        if (dict_id >= character_dict_size) {
-            if (!text.empty() && text.back() != ' ') {
-                text.push_back(' ');
+        if (!custom_dict_.empty()) {
+            // External multilingual dicts store CTC blank on line 0 (empty string).
+            if (best_idx < static_cast<int>(custom_dict_.size())) {
+                text += custom_dict_[best_idx];
             }
-            continue;
+        } else {
+            const int dict_id = best_idx - 1;
+            if (dict_id >= character_dict_size) {
+                if (!text.empty() && text.back() != ' ') {
+                    text.push_back(' ');
+                }
+                continue;
+            }
+            text += character_dict[dict_id];
         }
-        text += character_dict[dict_id];
     }
 
     line.text = std::move(text);

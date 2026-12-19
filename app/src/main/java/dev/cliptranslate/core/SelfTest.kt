@@ -145,11 +145,19 @@ private fun runChecks() {
         "竖排阅读顺序应为从右到左：${verticalBlocks[0].sourceText}"
     }
 
-    // shouldTranslate 过滤纯数字/标点
+    // shouldTranslate 过滤纯数字/标点 & 多语言脚本覆盖
     check(!BlockMerger.shouldTranslate("12345.67")) { "纯数字不应翻译" }
     check(!BlockMerger.shouldTranslate("— ! ? ()")) { "纯标点不应翻译" }
     check(BlockMerger.shouldTranslate("Price $12")) { "包含英文应翻译" }
     check(BlockMerger.shouldTranslate("日本語")) { "包含日文应翻译" }
+    check(BlockMerger.shouldTranslate("안녕하세요")) { "包含韩文应翻译" }
+    check(BlockMerger.shouldTranslate("Привет мир")) { "包含俄文应翻译" }
+    check(BlockMerger.shouldTranslate("สวัสดีครับ")) { "包含泰文应翻译" }
+    check(BlockMerger.shouldTranslate("Café naïve über")) { "包含拉丁扩展字母应翻译" }
+    check(BlockMerger.shouldTranslate("Καλημέρα κόσμε")) { "包含希腊字母应翻译" }
+    check(Languages.displayName("el") == "希腊语") {
+        "displayName(\"el\") 期望 \"希腊语\"，实际 \"${Languages.displayName("el")}\""
+    }
 
     // 批量提示词与响应解析（正常 / markdown 代码块包裹 / 缺失 id 回退 null）
     val (batchSys, batchUser) = BlockMerger.buildBatchTranslatePrompts(multiLine, "zh-CN")

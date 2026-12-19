@@ -23,14 +23,16 @@ class OcrEngine private constructor(context: Context) {
     private val appContext = context.applicationContext
     private val mutex = Mutex()
     private var handle: Long = 0L
+    private var loadedScript: OcrScript? = null
 
     suspend fun recognize(
         bitmap: Bitmap,
+        script: OcrScript = OcrScript.CJK_EN,
         releaseAfter: Boolean = false,
         targetSize: Int = DEFAULT_TARGET_SIZE,
     ): List<OcrLine> = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val loaded = ensureHandleLocked()
+            val loaded = ensureHandleLocked(script)
             val rgb = bitmapToRgb(bitmap)
             try {
                 val json = try {
@@ -59,8 +61,9 @@ class OcrEngine private constructor(context: Context) {
         }
     }
 
-    private fun ensureHandleLocked(): Long {
-        if (handle != 0L) return handle
+    private fun ensureHandleLocked(script: OcrScript): Long {
+        if (handle != 0L && loadedScript == script) return handle
+        unloadLocked()
         if (!OcrBridge.ensureLoaded()) {
             val detail = OcrBridge.lastLoadError?.let { "（$it）" } ?: ""
             throw OcrException("文字识别库加载失败$detail，请安装最新 CI 构建的版本")
@@ -69,13 +72,16 @@ class OcrEngine private constructor(context: Context) {
             appContext.assets,
             DET_PARAM_ASSET,
             DET_BIN_ASSET,
-            REC_PARAM_ASSET,
-            REC_BIN_ASSET,
+            script.recParamAsset,
+            script.recBinAsset,
+            script.keysAsset,
+            script.recUseFp16,
         )
         if (loaded == 0L) {
-            throw OcrException("文字识别模型加载失败，请确认安装包完整")
+            throw OcrException("文字识别模型（${script.displayName}）加载失败，请确认安装包完整")
         }
         handle = loaded
+        loadedScript = script
         return loaded
     }
 
@@ -83,6 +89,7 @@ class OcrEngine private constructor(context: Context) {
         if (handle == 0L) return
         OcrBridge.nativeUnload(handle)
         handle = 0L
+        loadedScript = null
     }
 
     private fun bitmapToRgb(bitmap: Bitmap): ByteArray {
@@ -141,8 +148,6 @@ class OcrEngine private constructor(context: Context) {
     companion object {
         private const val DET_PARAM_ASSET = "ocr/PP_OCRv5_mobile_det.ncnn.param"
         private const val DET_BIN_ASSET = "ocr/PP_OCRv5_mobile_det.ncnn.bin"
-        private const val REC_PARAM_ASSET = "ocr/PP_OCRv5_mobile_rec.ncnn.param"
-        private const val REC_BIN_ASSET = "ocr/PP_OCRv5_mobile_rec.ncnn.bin"
         private const val DEFAULT_TARGET_SIZE = 960
 
         @Volatile private var instance: OcrEngine? = null

@@ -64,6 +64,7 @@ import dev.cliptranslate.R
 import dev.cliptranslate.core.Languages
 import dev.cliptranslate.core.MergedTextBlock
 import dev.cliptranslate.data.LOCAL_PROVIDER_ID
+import dev.cliptranslate.ocr.OcrScript
 import dev.cliptranslate.platform.PhotoInput
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -242,6 +243,20 @@ fun TranslateScreen(
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
                 }
+            }
+
+            if (state.sourceBitmap != null) {
+                SuperDropdown(
+                    items = OcrScript.entries.map { it.displayName },
+                    selectedIndex = OcrScript.entries.indexOf(state.ocrScript).coerceAtLeast(0),
+                    title = stringResource(R.string.image_translate_ocr_script),
+                    summary = state.ocrScript.displayName,
+                    insideMargin = PaddingValues(horizontal = 0.dp, vertical = 6.dp),
+                    showValue = false,
+                    onSelectedIndexChange = { index ->
+                        OcrScript.entries.getOrNull(index)?.let(vm::selectOcrScript)
+                    },
+                )
             }
 
             Button(

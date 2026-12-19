@@ -288,6 +288,7 @@ private val LANGUAGE_NAMES: Map<String, String> = mapOf(
     "nl" to "Dutch",
     "hi" to "Hindi",
     "uk" to "Ukrainian",
+    "el" to "Greek",
 )
 
 internal fun englishLanguageName(code: String): String = LANGUAGE_NAMES[code] ?: code
@@ -319,6 +320,7 @@ private val CHINESE_LANGUAGE_NAMES: Map<String, String> = mapOf(
     "nl" to "荷兰语",
     "hi" to "印地语",
     "uk" to "乌克兰语",
+    "el" to "希腊语",
 )
 
 internal fun chineseLanguageName(code: String): String = CHINESE_LANGUAGE_NAMES[code] ?: code
@@ -336,6 +338,7 @@ internal fun detectSourceCode(text: String): String {
     var devanagari = false
     var arabic = false
     var cyrillic = false
+    var greek = false
     var han = false
 
     for (ch in text) {
@@ -347,6 +350,7 @@ internal fun detectSourceCode(text: String): String {
             code in 0x0900..0x097F -> devanagari = true
             code in 0x0600..0x06FF || code in 0x0750..0x077F -> arabic = true
             code in 0x0400..0x04FF -> cyrillic = true
+            code in 0x0370..0x03FF -> greek = true
             code in 0x4E00..0x9FFF || code in 0x3400..0x4DBF || code in 0xF900..0xFAFF -> han = true
         }
     }
@@ -357,6 +361,7 @@ internal fun detectSourceCode(text: String): String {
         devanagari -> "hi"
         arabic -> "ar"
         cyrillic -> "ru"
+        greek -> "el"
         han -> "zh-CN"
         else -> "en"
     }

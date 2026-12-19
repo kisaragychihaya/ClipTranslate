@@ -45,6 +45,8 @@ object OcrBridge {
         detBin: String,
         recParam: String,
         recBin: String,
+        keysAsset: String,
+        recUseFp16: Boolean,
     ): Long
 
     external fun nativeRecognize(

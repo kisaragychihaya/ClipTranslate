@@ -23,6 +23,7 @@ object Languages {
         "nl" to "荷兰语",
         "hi" to "印地语",
         "uk" to "乌克兰语",
+        "el" to "希腊语",
     )
 
     private val namesByCode: Map<String, String> = SUPPORTED.toMap()

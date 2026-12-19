@@ -43,4 +43,5 @@
     <string name="image_translate_share_failed">无法导出译图，请检查存储空间</string>
     <string name="image_translate_tap_block_hint">点击图中译文可查看原文并复制</string>
     <string name="image_translate_block_detail_title">原文与译文</string>
+    <string name="image_translate_ocr_script">图片识别语言</string>
 </resources>

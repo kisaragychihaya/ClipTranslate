@@ -39,8 +39,9 @@ app/src/main/java/dev/cliptranslate/
 │   ├── LocalSettings.kt       # 启用开关与加速方式（SharedPreferences）
 │   └── DevSettings.kt         # 开发者模式、调试日志、内存预检阈值
 ├── ocr/                       # 离线 PP-OCRv5（ncnn 独立 .so，无 OpenCL/OpenCV 依赖）
+│   ├── OcrScript.kt           # 6 套内置识别语言包目录（中/英/日、韩、俄/西里尔、泰、拉丁、希腊）
 │   ├── OcrBridge.kt           # 加载 libcliptranslate_ocr.so
-│   ├── OcrEngine.kt           # 内置 assets/ocr 模型加载、识别、按需释放（与本地 LLM 错峰）
+│   ├── OcrEngine.kt           # 内置 assets/ocr 模型加载、切换、识别、按需释放（与本地 LLM 错峰）
 │   └── ImageOverlayRenderer.kt # 背景外圈取色擦除 + 自适应字号原位贴字
 ├── net/                       # Android 依赖（org.json 为系统库）
 │   ├── OpenAiClient.kt        # chat / fetchModels（阻塞式，IO 线程调用）
@@ -141,8 +142,8 @@ class LocalTranslator {
 - 内存判定分两层：`minTotalMemBytes` 决定机型能否列出该模型，`defaultMemoryThresholdGb` 决定加载前的可用内存预检阈值（用户自定义过阈值时以用户值为准）。
 - 「用哪个本地模型」只有 `LocalSettings.selectedModelId` 一个事实源：设置页下拉与翻译页服务商默认模型都读它，任一处改另一处立即跟着变。
 - 内置本地 Provider 的 `models` 只列「本机跑得动 且 `ModelState.Ready`」的模型（`ProviderRepository.builtinProviders`）；一个都没就绪时列表为空、`defaultModelId` 为 null，翻译页表现为下拉禁用 + 未选择模型 + 去设置下载提示。
-- **图片翻译（PP-OCRv5 + 全后端通用）**：旧版 `Index-Translate 2B + mmproj`（`libmtmd`）已全面移除，改为独立的 `libcliptranslate_ocr.so`（ncnn 纯 CPU NEON，零 OpenCL/OpenCV 依赖），模型内置于 `assets/ocr/`（`PP_OCRv5_mobile_{det,rec}.ncnn.{param,bin}`，约 10.6 MB）。
-  - 流程：`PhotoInput.decode`（最长边 1600px，保留显示 Bitmap）→ `OcrEngine.recognize`（本地模型翻译时传 `releaseAfter = true` 释放权重防双引擎内存叠加）→ `BlockMerger.merge`（聚类成逻辑块并过滤纯数字/符号）→ 翻译后端（云端 `<b id="N">...</b>` 批量请求、失败自动降级逐块；本地模型按块复用 handle 逐块翻译并上报进度）→ `ImageOverlayRenderer.render`（外圈中位数背景取色擦除 + 二分自适应字号回贴）。
+- **图片翻译（PP-OCRv5 + 全后端通用）**：旧版 `Index-Translate 2B + mmproj`（`libmtmd`）已全面移除，改为独立的 `libcliptranslate_ocr.so`（ncnn 纯 CPU NEON，零 OpenCL/OpenCV 依赖），内置 1 个共享检测模型 `PP_OCRv5_mobile_det` 与 6 套识别语言包（`OcrScript`）：中/英/日（默认 FP16 + 编译期 `ppocrv5_dict.h`）、韩语、俄语/西里尔、泰语、拉丁语系（欧语）、希腊语（5 个多语言包走 `assets/ocr/ppocr_keys_*.txt` + FP32）。
+  - 流程：`PhotoInput.decode`（最长边 1600px，保留显示 Bitmap）→ `OcrEngine.recognize`（按所选 `OcrScript` 切换，native 自动解析输入/输出 blob 索引兼容 `in0`/`out0` 与 `input`/`output`；本地模型翻译时传 `releaseAfter = true` 释放权重防双引擎内存叠加）→ `BlockMerger.merge`（聚类成逻辑块并过滤纯数字/符号）→ 翻译后端（云端 `<b id="N">...</b>` 批量请求、失败自动降级逐块；本地模型按块复用 handle 逐块翻译并上报进度）→ `ImageOverlayRenderer.render`（外圈中位数背景取色擦除 + 二分自适应字号回贴）。
 
 ### net（package `dev.cliptranslate.net`）
 ```kotlin

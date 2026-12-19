@@ -137,7 +137,9 @@ Java_dev_cliptranslate_ocr_OcrBridge_nativeLoad(
         jstring det_param,
         jstring det_bin,
         jstring rec_param,
-        jstring rec_bin) {
+        jstring rec_bin,
+        jstring keys_asset,
+        jboolean rec_use_fp16) {
     if (asset_manager == nullptr || det_param == nullptr || det_bin == nullptr ||
         rec_param == nullptr || rec_bin == nullptr) {
         OCR_LOGE("nativeLoad: null argument");
@@ -161,11 +163,16 @@ Java_dev_cliptranslate_ocr_OcrBridge_nativeLoad(
         const std::string db = from_jstring(env, det_bin);
         const std::string rp = from_jstring(env, rec_param);
         const std::string rb = from_jstring(env, rec_bin);
+        const std::string keys = keys_asset != nullptr ? from_jstring(env, keys_asset) : std::string();
+        const bool rec_fp16 = rec_use_fp16 == JNI_TRUE;
 
         const auto begin = std::chrono::steady_clock::now();
-        if (!session->engine.load(mgr, dp.c_str(), db.c_str(), rp.c_str(), rb.c_str(), /*use_fp16=*/true)) {
-            OCR_LOGE("nativeLoad: PPOCRv5 load failed (%s, %s, %s, %s)",
-                     dp.c_str(), db.c_str(), rp.c_str(), rb.c_str());
+        if (!session->engine.load(
+                mgr, dp.c_str(), db.c_str(), rp.c_str(), rb.c_str(),
+                keys.c_str(), /*det_fp16=*/true, rec_fp16)) {
+            OCR_LOGE("nativeLoad: PPOCRv5 load failed (%s, %s, %s, %s, keys=%s, rec_fp16=%d)",
+                     dp.c_str(), db.c_str(), rp.c_str(), rb.c_str(),
+                     keys.empty() ? "<builtin>" : keys.c_str(), rec_fp16 ? 1 : 0);
             delete session;
             return 0;
         }
@@ -176,7 +183,8 @@ Java_dev_cliptranslate_ocr_OcrBridge_nativeLoad(
             std::lock_guard<std::mutex> lock(g_ocr_mutex);
             g_ocr_sessions.insert(session);
         }
-        OCR_LOGI("nativeLoad: ok load_ms=%lld", load_ms);
+        OCR_LOGI("nativeLoad: ok rec=%s keys=%s rec_fp16=%d load_ms=%lld",
+                 rp.c_str(), keys.empty() ? "<builtin>" : keys.c_str(), rec_fp16 ? 1 : 0, load_ms);
         return static_cast<jlong>(reinterpret_cast<intptr_t>(session));
     } catch (const std::exception & e) {
         OCR_LOGE("nativeLoad: exception: %s", e.what());

@@ -316,7 +316,8 @@ object BlockMerger {
 
     private fun isCjkOrScriptChar(ch: Char): Boolean {
         val code = ch.code
-        return code in 0x0400..0x04FF ||  // Cyrillic
+        return code in 0x0370..0x03FF ||  // Greek
+            code in 0x0400..0x04FF ||     // Cyrillic
             code in 0x0600..0x06FF ||     // Arabic
             code in 0x0900..0x097F ||     // Devanagari
             code in 0x0E00..0x0E7F ||     // Thai

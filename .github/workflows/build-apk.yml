@@ -117,7 +117,22 @@ jobs:
               assets/ocr/PP_OCRv5_mobile_det.ncnn.param \
               assets/ocr/PP_OCRv5_mobile_det.ncnn.bin \
               assets/ocr/PP_OCRv5_mobile_rec.ncnn.param \
-              assets/ocr/PP_OCRv5_mobile_rec.ncnn.bin; do
+              assets/ocr/PP_OCRv5_mobile_rec.ncnn.bin \
+              assets/ocr/korean_PP-OCRv5_mobile_rec.param \
+              assets/ocr/korean_PP-OCRv5_mobile_rec.bin \
+              assets/ocr/ppocr_keys_korean.txt \
+              assets/ocr/cyrillic_PP-OCRv5_mobile_rec.param \
+              assets/ocr/cyrillic_PP-OCRv5_mobile_rec.bin \
+              assets/ocr/ppocr_keys_cyrillic.txt \
+              assets/ocr/th_PP-OCRv5_mobile_rec.param \
+              assets/ocr/th_PP-OCRv5_mobile_rec.bin \
+              assets/ocr/ppocr_keys_th.txt \
+              assets/ocr/latin_PP-OCRv5_mobile_rec.param \
+              assets/ocr/latin_PP-OCRv5_mobile_rec.bin \
+              assets/ocr/ppocr_keys_latin.txt \
+              assets/ocr/el_PP-OCRv5_mobile_rec.param \
+              assets/ocr/el_PP-OCRv5_mobile_rec.bin \
+              assets/ocr/ppocr_keys_el.txt; do
               if ! unzip -l "$apk" | grep -q "$ocr_asset"; then
                 echo "::error::$apk 里缺少 ${ocr_asset}"
                 exit 1
