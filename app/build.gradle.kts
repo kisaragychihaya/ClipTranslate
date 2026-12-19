@@ -22,8 +22,8 @@ android {
         applicationId = "dev.cliptranslate"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "1.4.0"
+        versionCode = 7
+        versionName = "1.4.1"
 
         // 本地推理只做 arm64（llama.cpp CPU 版）；x86 模拟器跑不了这个 .so。
         ndk {
