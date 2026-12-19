@@ -278,9 +278,10 @@ fun TranslateScreen(
             }
 
             val rendered = state.renderedBitmap
+            val source = state.sourceBitmap
             if (rendered != null) {
-                val displayBitmap = if (state.showOriginalImage && state.sourceBitmap != null) {
-                    state.sourceBitmap
+                val displayBitmap = if (state.showOriginalImage && source != null) {
+                    source
                 } else {
                     rendered
                 }
@@ -340,10 +341,12 @@ fun TranslateScreen(
             )
         }
 
-        val zoomBitmap = if (state.showOriginalImage && state.sourceBitmap != null) {
-            state.sourceBitmap
+        val zoomSource = state.sourceBitmap
+        val zoomRendered = state.renderedBitmap
+        val zoomBitmap = if (state.showOriginalImage && zoomSource != null) {
+            zoomSource
         } else {
-            state.renderedBitmap
+            zoomRendered
         }
         if (showZoomDialog && zoomBitmap != null) {
             ZoomImageDialog(
