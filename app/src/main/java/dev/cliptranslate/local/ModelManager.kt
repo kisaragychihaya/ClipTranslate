@@ -44,10 +44,6 @@ sealed interface ModelState {
  * 下载先写同目录的 `.part` 临时文件，SHA256 校验通过后才 rename 成正式文件名；
  * 取消或失败都保留 `.part`，下次点「继续下载」用 Range 从断点续传（服务器实测支持 206）。
  *
- * 一个模型可能有两份文件：主文件（[LocalModelSpec.fileName]）与可选的视觉投影附件
- * （[LocalModelSpec.mmproj]）。两者共用同一套 [FileSlot] 逻辑 —— 各自一个 `.part`、各自的
- * 状态流与下载 job，互不影响；删模型时连带删掉附件，避免留下几百 MB 的孤儿文件。
- *
  * 允许多个模型同时下载：每个 [FileSlot] 有自己的 job 与 `.part`，互不影响。
  * 全进程只有一个实例（[get]），设置页与翻译页共享同一份进度 StateFlow。
  */
@@ -84,22 +80,8 @@ class ModelManager private constructor(context: Context) {
     fun modelFile(modelId: String): File = sessionOf(modelId).main.file
 
     /**
-     * 视觉投影附件的状态；模型没有附件（[LocalModelSpec.mmproj] 为 null）时返回 null ——
-     * 调用点据此判断「这个模型有没有图片翻译这项能力」，比让 UI 自己查目录更直接。
-     */
-    fun attachmentStateOf(modelId: String): StateFlow<ModelState>? =
-        sessionOf(modelId).attachment?.state
-
-    /** 视觉投影附件文件；没有附件的模型返回 null。未下载时文件不存在。 */
-    fun attachmentFile(modelId: String): File? = sessionOf(modelId).attachment?.file
-
-    /** 附件是否有可续传的 `.part` 残档；没有附件的模型返回 null。 */
-    fun hasAttachmentPartialOf(modelId: String): StateFlow<Boolean>? =
-        sessionOf(modelId).attachment?.hasPartial
-
-    /**
      * 按磁盘现状推断所有模型的状态：正式文件大小对上才算 Ready；大小不符的坏文件直接删掉，
-     * 退化为「未下载」。正在下载的模型不动，避免把 Downloading 覆盖掉。附件一并覆盖。
+     * 退化为「未下载」。正在下载的模型不动，避免把 Downloading 覆盖掉。
      */
     fun refreshFromDisk() {
         LocalModelCatalog.models.forEach { sessionOf(it.id).refreshFromDisk() }
@@ -115,24 +97,9 @@ class ModelManager private constructor(context: Context) {
         sessionOf(modelId).main.cancelDownload()
     }
 
-    /** 删除正式文件与 `.part` 残档（连带视觉投影附件），回到「未下载」。 */
+    /** 删除正式文件与 `.part` 残档，回到「未下载」。 */
     fun deleteModel(modelId: String) {
         sessionOf(modelId).deleteModel()
-    }
-
-    /** 开始（或继续）下载视觉投影附件；没有附件的模型与下载中的状态都直接忽略。 */
-    fun downloadAttachment(modelId: String) {
-        sessionOf(modelId).attachment?.download()
-    }
-
-    /** 取消附件下载：保留 `.part` 供续传。 */
-    fun cancelAttachmentDownload(modelId: String) {
-        sessionOf(modelId).attachment?.cancelDownload()
-    }
-
-    /** 只删除视觉投影附件（主文件保留）；没有附件的模型忽略。 */
-    fun deleteAttachment(modelId: String) {
-        sessionOf(modelId).attachment?.delete()
     }
 
     // --- 会话 ---------------------------------------------------------------
@@ -143,13 +110,7 @@ class ModelManager private constructor(context: Context) {
         return sessions.getOrPut(spec.id) { Session(spec) }
     }
 
-    /**
-     * 单个模型的两份文件槽（主文件 + 可选附件）。
-     *
-     * 主文件的状态既写进自己的 StateFlow，也同步刷新管理器的聚合副本（[publishState]）；
-     * 附件不进聚合表 —— [statesMap] 的语义一直是「这个模型的模型文件好没好」，
-     * 翻译页只依赖它判断能否翻译、能否加载。
-     */
+    /** 单个模型的文件槽；状态同步刷新管理器的聚合副本（[publishState]）。 */
     private inner class Session(val spec: LocalModelSpec) {
 
         val main = FileSlot(
@@ -160,17 +121,6 @@ class ModelManager private constructor(context: Context) {
             onPublished = { publishState(spec.id, it) },
         )
 
-        /** 附件槽；模型没有视觉投影时为 null。 */
-        val attachment: FileSlot? = spec.mmproj?.let { attachment ->
-            FileSlot(
-                fileName = attachment.fileName,
-                downloadUrl = attachment.downloadUrl,
-                sha256 = attachment.sha256,
-                sizeBytes = attachment.sizeBytes,
-                onPublished = { },
-            )
-        }
-
         init {
             // 会话一建出来就进聚合表，避免 statesMap 缺 key 被上层当成「未下载」。
             publishState(spec.id, main.state.value)
@@ -178,20 +128,15 @@ class ModelManager private constructor(context: Context) {
 
         fun refreshFromDisk() {
             main.refreshFromDisk()
-            attachment?.refreshFromDisk()
         }
 
         fun deleteModel() {
             main.delete()
-            attachment?.delete()
         }
     }
 
     /**
      * 一个受管的磁盘文件：正式文件 + `.part` 残档 + 状态流 + 下载 job。
-     *
-     * 主模型文件与视觉投影附件只是文件名/SHA256/大小不同，行为必须逐字一致，
-     * 所以两边共用这一个类；[onPublished] 让主文件把状态同步进聚合表，附件传空实现。
      * 所有状态都通过 [publish] 写，保证 StateFlow 与聚合表永远看到同一个值。
      */
     private inner class FileSlot(

@@ -6,13 +6,14 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import dev.cliptranslate.core.BlockMerger
 import dev.cliptranslate.core.Languages
+import dev.cliptranslate.core.MergedTextBlock
 import dev.cliptranslate.core.Prompts
 import dev.cliptranslate.core.TextUtil
 import dev.cliptranslate.data.LOCAL_PROVIDER_ID
 import dev.cliptranslate.data.Provider
 import dev.cliptranslate.data.ProviderRepository
-import dev.cliptranslate.local.DecodedImage
 import dev.cliptranslate.local.LocalModelCatalog
 import dev.cliptranslate.local.LocalModelRequirements
 import dev.cliptranslate.local.LocalSettings
@@ -22,6 +23,9 @@ import dev.cliptranslate.local.ModelManager
 import dev.cliptranslate.local.ModelState
 import dev.cliptranslate.net.OpenAiClient
 import dev.cliptranslate.net.OpenAiException
+import dev.cliptranslate.ocr.ImageOverlayRenderer
+import dev.cliptranslate.ocr.OcrEngine
+import dev.cliptranslate.ocr.OcrException
 import dev.cliptranslate.platform.ClipboardHelper
 import dev.cliptranslate.platform.PhotoInput
 import kotlinx.coroutines.CancellationException
@@ -29,7 +33,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -39,6 +42,7 @@ data class TranslateUiState(
     val input: String = "",
     val output: String = "",
     val isLoading: Boolean = false,
+    val statusMessage: String? = null,
     val error: String? = null,
     val targetCode: String = DEFAULT_TARGET_CODE,
     val providerId: String? = null,
@@ -46,15 +50,18 @@ data class TranslateUiState(
     val providers: List<Provider> = emptyList(),
     /** 当前选中的本地模型是否已就绪（选中本地 Provider 但没下载时，主界面据此提示去设置下载）。 */
     val localModelReady: Boolean = false,
-    /**
-     * 能否翻译图片：本地 Provider + 选中模型带视觉投影附件 + 主文件与附件都已就绪。
-     * 只有它为 true 时「拍照 / 打开图片」才出现 —— 附件没下载时引导去设置页，不在主界面堆提示。
-     */
+    /** 能否翻译图片：只要当前有可用服务商即可（PP-OCRv5 预抠字，云端与本地全部通用）。 */
     val canImageTranslate: Boolean = false,
-    /** 当前选中的图片（RGB 像素）；非 null 时 [TranslateViewModel.translate] 走图片推理。 */
-    val image: DecodedImage? = null,
-    /** 输入框下方的小缩略图，与 [image] 同时设置/清除。 */
+    /** 当前选中的高清源图（已按 EXIF 转正并降采样）；非 null 时 [TranslateViewModel.translate] 走 OCR 原位翻译。 */
+    val sourceBitmap: Bitmap? = null,
+    /** 输入框下方的小缩略图，与 [sourceBitmap] 同时设置/清除。 */
     val imageThumbnail: Bitmap? = null,
+    /** 原位回贴渲染后的译图。 */
+    val renderedBitmap: Bitmap? = null,
+    /** 参与渲染的聚类文本块（含原文/译文与坐标），供点击查看与复制。 */
+    val translatedBlocks: List<MergedTextBlock> = emptyList(),
+    /** 译图卡片是否切换显示原图。 */
+    val showOriginalImage: Boolean = false,
 ) {
     val currentProvider: Provider?
         get() = providers.firstOrNull { it.id == providerId }
@@ -97,18 +104,6 @@ class TranslateViewModel(application: Application) : AndroidViewModel(applicatio
                 if (readyIds != lastReadyIds) {
                     lastReadyIds = readyIds
                     refreshProviders()
-                }
-            }
-        }
-        // 视觉投影附件不在 statesMap 里（聚合表只表达「模型文件好没好」），所以单独跟着选中的
-        // 本地模型切流：附件下载完成 / 被删除时，图片入口要立刻跟着出现或消失。
-        viewModelScope.launch {
-            LocalSettings.selectedModelId.collectLatest { selectedId ->
-                val attachment = modelManager.attachmentStateOf(selectedId)
-                if (attachment == null) {
-                    refreshImageTranslation()
-                } else {
-                    attachment.collect { refreshImageTranslation() }
                 }
             }
         }
@@ -207,8 +202,11 @@ class TranslateViewModel(application: Application) : AndroidViewModel(applicatio
             }
             _state.update {
                 it.copy(
-                    image = photo.image,
+                    sourceBitmap = photo.bitmap,
                     imageThumbnail = photo.thumbnail,
+                    renderedBitmap = null,
+                    translatedBlocks = emptyList(),
+                    showOriginalImage = false,
                     output = "",
                     error = null,
                 )
@@ -218,7 +216,21 @@ class TranslateViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** 点缩略图移除已选图片，回到纯文本翻译。 */
     fun clearImage() {
-        _state.update { it.copy(image = null, imageThumbnail = null, output = "", error = null) }
+        _state.update {
+            it.copy(
+                sourceBitmap = null,
+                imageThumbnail = null,
+                renderedBitmap = null,
+                translatedBlocks = emptyList(),
+                showOriginalImage = false,
+                output = "",
+                error = null,
+            )
+        }
+    }
+
+    fun toggleShowOriginal() {
+        _state.update { it.copy(showOriginalImage = !it.showOriginalImage) }
     }
 
     // --- 服务商 / 模型 ------------------------------------------------------
@@ -267,10 +279,10 @@ class TranslateViewModel(application: Application) : AndroidViewModel(applicatio
         val snapshot = _state.value
         if (snapshot.isLoading) return
 
-        val image = snapshot.image
+        val sourceBitmap = snapshot.sourceBitmap
         val text = TextUtil.clipForRequest(snapshot.input)
-        // 图片模式下输入框里写的是「附加要求」，可以为空；纯文本模式仍然必须有正文。
-        if (image == null && text.isBlank()) {
+        // 图片模式下正文可以为空；纯文本模式仍然必须有正文。
+        if (sourceBitmap == null && text.isBlank()) {
             _state.update { it.copy(error = "请输入要翻译的文本") }
             return
         }
@@ -285,7 +297,6 @@ class TranslateViewModel(application: Application) : AndroidViewModel(applicatio
         // 本地链路的「当前模型」= 服务商里选中的那个模型 id；为空/失效时退回目录默认。
         val localSpec = LocalModelCatalog.byId(snapshot.effectiveModelId)
         if (isLocal) {
-            // 本地链路要有下载好且校验通过的模型文件 —— 只检查选中的那一个，别的模型下没下无关。
             if (!LocalModelRequirements.isSupported(app)) {
                 _state.update { it.copy(error = "本机内存不足，无法使用本地模型") }
                 return
@@ -294,25 +305,38 @@ class TranslateViewModel(application: Application) : AndroidViewModel(applicatio
                 _state.update { it.copy(error = "请先在设置中下载本地模型") }
                 return
             }
-            // 图片入口只在附件就绪时出现，这里再拦一次：入口出现后用户可能去设置里把附件删了。
-            if (image != null &&
-                (localSpec.mmproj == null ||
-                    modelManager.attachmentStateOf(localSpec.id)?.value !is ModelState.Ready)
-            ) {
-                _state.update { it.copy(error = "图片翻译需要先在设置中下载视觉投影") }
-                return
-            }
         } else if (model.isBlank()) {
             _state.update { it.copy(error = "请先在设置中选择模型") }
             return
         }
 
+        if (sourceBitmap != null) {
+            translateImage(
+                sourceBitmap = sourceBitmap,
+                targetCode = targetCode,
+                provider = provider,
+                model = model,
+                isLocal = isLocal,
+                localModelId = localSpec.id,
+            )
+            return
+        }
+
         viewModelScope.launch {
-            _state.update { it.copy(isLoading = true, error = null) }
+            _state.update {
+                it.copy(
+                    isLoading = true,
+                    statusMessage = "翻译中…",
+                    error = null,
+                    renderedBitmap = null,
+                    translatedBlocks = emptyList(),
+                    showOriginalImage = false,
+                )
+            }
             try {
                 val result = withContext(Dispatchers.IO) {
                     if (isLocal) {
-                        LocalTranslator.get(app).translate(text, targetCode, localSpec.id, image)
+                        LocalTranslator.get(app).translate(text, targetCode, localSpec.id)
                     } else {
                         OpenAiClient(provider.baseUrl, provider.apiKey).chat(
                             model,
@@ -324,23 +348,197 @@ class TranslateViewModel(application: Application) : AndroidViewModel(applicatio
                 _state.update {
                     it.copy(
                         isLoading = false,
+                        statusMessage = null,
                         output = result,
                         error = if (result.isBlank()) "模型没有返回任何内容" else null,
                     )
                 }
             } catch (e: CancellationException) {
-                _state.update { it.copy(isLoading = false) }
+                _state.update { it.copy(isLoading = false, statusMessage = null) }
                 throw e
             } catch (e: LocalTranslateException) {
                 // 本地推理的失败信息本身就是给人看的，不再加「请求失败」前缀。
-                _state.update { it.copy(isLoading = false, error = e.message ?: "本地翻译失败") }
+                _state.update {
+                    it.copy(
+                        isLoading = false,
+                        statusMessage = null,
+                        error = e.message ?: "本地翻译失败",
+                    )
+                }
             } catch (e: OpenAiException) {
-                _state.update { it.copy(isLoading = false, error = e.message ?: "请求失败") }
+                _state.update {
+                    it.copy(
+                        isLoading = false,
+                        statusMessage = null,
+                        error = e.message ?: "请求失败",
+                    )
+                }
             } catch (e: Exception) {
                 _state.update {
                     it.copy(
                         isLoading = false,
+                        statusMessage = null,
                         error = "请求失败：${e.message ?: e.javaClass.simpleName}",
+                    )
+                }
+            }
+        }
+    }
+
+    private fun translateImage(
+        sourceBitmap: Bitmap,
+        targetCode: String,
+        provider: Provider,
+        model: String,
+        isLocal: Boolean,
+        localModelId: String,
+    ) {
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    isLoading = true,
+                    statusMessage = "正在识别图片文字…",
+                    error = null,
+                    output = "",
+                    renderedBitmap = null,
+                    translatedBlocks = emptyList(),
+                    showOriginalImage = false,
+                )
+            }
+            try {
+                // 1. PP-OCRv5 检测+识别（本地模型时识别完立即释放 OCR 权重，避免双引擎叠加内存）
+                val lines = OcrEngine.get(app).recognize(
+                    bitmap = sourceBitmap,
+                    releaseAfter = isLocal,
+                )
+                val blocks = withContext(Dispatchers.Default) {
+                    BlockMerger.merge(lines, sourceBitmap.width, sourceBitmap.height)
+                }
+                if (blocks.isEmpty()) {
+                    _state.update {
+                        it.copy(
+                            isLoading = false,
+                            statusMessage = null,
+                            error = "未在图片中识别到文字",
+                        )
+                    }
+                    return@launch
+                }
+
+                // 2. 分块翻译（跳过纯数字/符号块）
+                val translatable = blocks.filter { BlockMerger.shouldTranslate(it.sourceText) }
+                val translations = HashMap<Int, String>(translatable.size)
+
+                if (translatable.isNotEmpty()) {
+                    if (!isLocal) {
+                        _state.update { it.copy(statusMessage = "正在翻译图片文字…") }
+                        val client = OpenAiClient(provider.baseUrl, provider.apiKey)
+                        val (batchSys, batchUser) = BlockMerger.buildBatchTranslatePrompts(
+                            translatable,
+                            targetCode,
+                        )
+                        val batchMap = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val raw = client.chat(model, batchSys, batchUser)
+                                BlockMerger.parseBatchTranslateResponse(
+                                    raw,
+                                    translatable.map { it.id },
+                                )
+                            }.getOrNull()
+                        }
+                        if (batchMap != null) {
+                            translations.putAll(batchMap)
+                        } else {
+                            // 批量标签不完整时自动降级为逐块翻译
+                            translatable.forEachIndexed { idx, block ->
+                                _state.update {
+                                    it.copy(statusMessage = "正在翻译（${idx + 1}/${translatable.size}）…")
+                                }
+                                val res = withContext(Dispatchers.IO) {
+                                    client.chat(
+                                        model,
+                                        Prompts.systemPrompt(targetCode),
+                                        Prompts.userPrompt(block.sourceText, targetCode),
+                                    )
+                                }
+                                translations[block.id] = res.trim()
+                            }
+                        }
+                    } else {
+                        val translator = LocalTranslator.get(app)
+                        translatable.forEachIndexed { idx, block ->
+                            _state.update {
+                                it.copy(statusMessage = "正在翻译（${idx + 1}/${translatable.size}）…")
+                            }
+                            val res = translator.translate(
+                                block.sourceText,
+                                targetCode,
+                                localModelId,
+                            )
+                            translations[block.id] = res.trim()
+                        }
+                    }
+                }
+
+                val translatedBlocks = blocks.map { block ->
+                    val t = translations[block.id].orEmpty()
+                    block.copy(translatedText = t)
+                }
+
+                // 3. 原位擦除与排版合成
+                _state.update { it.copy(statusMessage = "正在合成译图…") }
+                val rendered = withContext(Dispatchers.Default) {
+                    ImageOverlayRenderer.render(sourceBitmap, translatedBlocks)
+                }
+
+                val combinedOutput = translatedBlocks
+                    .map { it.translatedText.ifBlank { it.sourceText } }
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n")
+
+                _state.update {
+                    it.copy(
+                        isLoading = false,
+                        statusMessage = null,
+                        renderedBitmap = rendered,
+                        translatedBlocks = translatedBlocks,
+                        output = combinedOutput,
+                        error = if (translatable.isEmpty()) "图片中只有数字或符号，无需翻译" else null,
+                    )
+                }
+            } catch (e: CancellationException) {
+                _state.update { it.copy(isLoading = false, statusMessage = null) }
+                throw e
+            } catch (e: OcrException) {
+                _state.update {
+                    it.copy(
+                        isLoading = false,
+                        statusMessage = null,
+                        error = e.message ?: "图片文字识别失败",
+                    )
+                }
+            } catch (e: LocalTranslateException) {
+                _state.update {
+                    it.copy(
+                        isLoading = false,
+                        statusMessage = null,
+                        error = e.message ?: "本地翻译失败",
+                    )
+                }
+            } catch (e: OpenAiException) {
+                _state.update {
+                    it.copy(
+                        isLoading = false,
+                        statusMessage = null,
+                        error = e.message ?: "请求失败",
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        isLoading = false,
+                        statusMessage = null,
+                        error = "图片翻译失败：${e.message ?: e.javaClass.simpleName}",
                     )
                 }
             }
@@ -370,29 +568,21 @@ class TranslateViewModel(application: Application) : AndroidViewModel(applicatio
         refreshImageTranslation()
     }
 
-    /**
-     * 重算「能否翻译图片」：本地 Provider + 选中模型带视觉投影附件 + 主文件与附件都已就绪。
-     *
-     * 能力不成立时顺手清掉已选图片：否则用户在图片翻译可用时选好图、再把模型换成不支持图片的，
-     * 点「翻译」只会静默丢掉图片，比直接收起图片更让人困惑。
-     */
     private fun refreshImageTranslation() {
         _state.update { current ->
-            if (canImageTranslate(current)) {
+            if (current.currentProvider != null) {
                 current.copy(canImageTranslate = true)
             } else {
-                current.copy(canImageTranslate = false, image = null, imageThumbnail = null)
+                current.copy(
+                    canImageTranslate = false,
+                    sourceBitmap = null,
+                    imageThumbnail = null,
+                    renderedBitmap = null,
+                    translatedBlocks = emptyList(),
+                    showOriginalImage = false,
+                )
             }
         }
-    }
-
-    private fun canImageTranslate(snapshot: TranslateUiState): Boolean {
-        if (snapshot.currentProvider?.id != LOCAL_PROVIDER_ID) return false
-        val spec = LocalModelCatalog.byId(snapshot.effectiveModelId)
-        // 没有附件的模型（如 TranslateGemma）就没有视觉能力，连按钮都不出现。
-        if (spec.mmproj == null) return false
-        if (modelManager.statesMap.value[spec.id] !is ModelState.Ready) return false
-        return modelManager.attachmentStateOf(spec.id)?.value is ModelState.Ready
     }
 
     // --- 记忆项 -------------------------------------------------------------

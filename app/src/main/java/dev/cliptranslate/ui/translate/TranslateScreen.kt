@@ -3,6 +3,8 @@ package dev.cliptranslate.ui.translate
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -10,12 +12,16 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -30,17 +36,24 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -49,8 +62,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.cliptranslate.R
 import dev.cliptranslate.core.Languages
+import dev.cliptranslate.core.MergedTextBlock
 import dev.cliptranslate.data.LOCAL_PROVIDER_ID
 import dev.cliptranslate.platform.PhotoInput
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
@@ -83,7 +100,10 @@ fun TranslateScreen(
     val state by vm.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val coroutineScope = rememberCoroutineScope()
     var showAllLanguages by rememberSaveable { mutableStateOf(false) }
+    var selectedBlock by remember { mutableStateOf<MergedTextBlock?>(null) }
+    var showZoomDialog by remember { mutableStateOf(false) }
 
     // 拍照的输出 uri 要在两次回调之间留住：点「拍照」时建文件、启动相机，回来时才知道往哪读。
     // 用 remember 而不是 rememberSaveable（Uri 需要自定义 Saver），进程被杀后重新拍一张即可。
@@ -170,9 +190,7 @@ fun TranslateScreen(
                     .fillMaxWidth()
                     .heightIn(min = 120.dp),
                 minLines = 4,
-                label = if (state.image != null) {
-                    // 选了图之后输入框不再是正文，而是可选附加要求 —— placeholder 要跟着换，
-                    // 否则用户会以为图片没生效、还得把图里的文字打进来。
+                label = if (state.sourceBitmap != null) {
                     stringResource(R.string.image_translate_input_hint)
                 } else {
                     "在此输入要翻译的文本；复制后切回本应用会自动填入"
@@ -186,8 +204,7 @@ fun TranslateScreen(
             ) {
                 TextButton(text = "粘贴", onClick = { vm.pasteFromClipboard(context) })
                 TextButton(text = "清空", onClick = vm::clearInput)
-                // 图片入口只在「本地模型 + 主文件与视觉投影都就绪」时出现：
-                // 缺附件时点了也没用，引导下载的责任在设置页的视觉投影行。
+                // 只要当前有可用服务商就显示图片入口（PP-OCRv5 预抠字，云端与本地全后端通用）。
                 if (state.canImageTranslate) {
                     TextButton(
                         text = stringResource(R.string.image_translate_take_photo),
@@ -229,8 +246,8 @@ fun TranslateScreen(
 
             Button(
                 onClick = vm::translate,
-                // 图片模式下正文可以为空（输入框只放附加要求），只要选了图就能翻。
-                enabled = !state.isLoading && (state.input.isNotBlank() || state.image != null),
+                // 图片模式下正文可以为空，只要选了图就能走 OCR 原位翻译。
+                enabled = !state.isLoading && (state.input.isNotBlank() || state.sourceBitmap != null),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 52.dp),
@@ -249,7 +266,7 @@ fun TranslateScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                 }
-                Text(if (state.isLoading) "翻译中…" else "翻译")
+                Text(if (state.isLoading) (state.statusMessage ?: "翻译中…") else "翻译")
             }
 
             state.error?.let { message ->
@@ -257,6 +274,39 @@ fun TranslateScreen(
                     text = message,
                     color = MiuixTheme.colorScheme.error,
                     style = MiuixTheme.textStyles.body1,
+                )
+            }
+
+            val rendered = state.renderedBitmap
+            if (rendered != null) {
+                val displayBitmap = if (state.showOriginalImage && state.sourceBitmap != null) {
+                    state.sourceBitmap
+                } else {
+                    rendered
+                }
+                TranslatedImageSection(
+                    bitmap = displayBitmap,
+                    showingOriginal = state.showOriginalImage,
+                    blocks = state.translatedBlocks,
+                    onToggleOriginal = vm::toggleShowOriginal,
+                    onZoom = { showZoomDialog = true },
+                    onShare = {
+                        coroutineScope.launch {
+                            val uri = withContext(Dispatchers.IO) {
+                                PhotoInput.saveForShare(context, rendered)
+                            }
+                            if (uri == null) {
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.image_translate_share_failed),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            } else {
+                                shareImageUri(context, uri)
+                            }
+                        }
+                    },
+                    onBlockClick = { block -> selectedBlock = block },
                 )
             }
 
@@ -278,6 +328,29 @@ fun TranslateScreen(
             },
             onDismiss = { showAllLanguages = false },
         )
+
+        selectedBlock?.let { block ->
+            BlockDetailDialog(
+                block = block,
+                onCopySource = { copyToClipboard(context, block.sourceText) },
+                onCopyTranslated = {
+                    copyToClipboard(context, block.translatedText.ifBlank { block.sourceText })
+                },
+                onDismiss = { selectedBlock = null },
+            )
+        }
+
+        val zoomBitmap = if (state.showOriginalImage && state.sourceBitmap != null) {
+            state.sourceBitmap
+        } else {
+            state.renderedBitmap
+        }
+        if (showZoomDialog && zoomBitmap != null) {
+            ZoomImageDialog(
+                bitmap = zoomBitmap,
+                onDismiss = { showZoomDialog = false },
+            )
+        }
     }
 }
 
@@ -416,6 +489,221 @@ private fun ProviderSection(
 }
 
 @Composable
+private fun TranslatedImageSection(
+    bitmap: Bitmap,
+    showingOriginal: Boolean,
+    blocks: List<MergedTextBlock>,
+    onToggleOriginal: () -> Unit,
+    onZoom: () -> Unit,
+    onShare: () -> Unit,
+    onBlockClick: (MergedTextBlock) -> Unit,
+) {
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    val aspect = (bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1).toFloat())
+        .coerceIn(0.4f, 3.0f)
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        insideMargin = PaddingValues(16.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.image_translate_result_title),
+                    style = MiuixTheme.textStyles.title4,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    text = stringResource(
+                        if (showingOriginal) {
+                            R.string.image_translate_show_translated
+                        } else {
+                            R.string.image_translate_show_original
+                        },
+                    ),
+                    onClick = onToggleOriginal,
+                    insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                )
+                TextButton(
+                    text = stringResource(R.string.image_translate_zoom),
+                    onClick = onZoom,
+                    insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                )
+                TextButton(
+                    text = stringResource(R.string.image_translate_share),
+                    onClick = onShare,
+                    insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+            HorizontalDivider()
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = stringResource(R.string.image_translate_result_title),
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(aspect)
+                    .heightIn(max = 520.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .onSizeChanged { boxSize = it }
+                    .pointerInput(bitmap, blocks, boxSize) {
+                        detectTapGestures { tapOffset ->
+                            val hit = findHitBlock(tapOffset, boxSize, bitmap.width, bitmap.height, blocks)
+                            if (hit != null) {
+                                onBlockClick(hit)
+                            }
+                        }
+                    },
+            )
+            Text(
+                text = stringResource(R.string.image_translate_tap_block_hint),
+                style = MiuixTheme.textStyles.footnote2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+        }
+    }
+}
+
+private fun findHitBlock(
+    tap: Offset,
+    container: IntSize,
+    imgW: Int,
+    imgH: Int,
+    blocks: List<MergedTextBlock>,
+): MergedTextBlock? {
+    if (container.width <= 0 || container.height <= 0 || imgW <= 0 || imgH <= 0) return null
+    val scale = minOf(container.width.toFloat() / imgW, container.height.toFloat() / imgH)
+    val drawnW = imgW * scale
+    val drawnH = imgH * scale
+    val offsetX = (container.width - drawnW) * 0.5f
+    val offsetY = (container.height - drawnH) * 0.5f
+    val imgX = (tap.x - offsetX) / scale
+    val imgY = (tap.y - offsetY) / scale
+    if (imgX < 0f || imgX > imgW || imgY < 0f || imgY > imgH) return null
+    return blocks.firstOrNull { block ->
+        imgX >= block.left - 8f &&
+            imgX <= block.right + 8f &&
+            imgY >= block.top - 8f &&
+            imgY <= block.bottom + 8f
+    }
+}
+
+@Composable
+private fun BlockDetailDialog(
+    block: MergedTextBlock,
+    onCopySource: () -> Unit,
+    onCopyTranslated: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    SuperDialog(
+        show = true,
+        title = stringResource(R.string.image_translate_block_detail_title),
+        onDismissRequest = onDismiss,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 360.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SmallTitle(text = "原文", insideMargin = PaddingValues(0.dp))
+            SelectionContainer {
+                Text(text = block.sourceText, style = MiuixTheme.textStyles.body2)
+            }
+            HorizontalDivider()
+            SmallTitle(text = "译文", insideMargin = PaddingValues(0.dp))
+            SelectionContainer {
+                Text(
+                    text = block.translatedText.ifBlank { block.sourceText },
+                    style = MiuixTheme.textStyles.body1,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TextButton(
+                    text = "复制原文",
+                    onClick = onCopySource,
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    onClick = onCopyTranslated,
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColorsPrimary(),
+                ) {
+                    Text("复制译文")
+                }
+            }
+            TextButton(
+                text = "关闭",
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ZoomImageDialog(
+    bitmap: Bitmap,
+    onDismiss: () -> Unit,
+) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+
+    SuperDialog(
+        show = true,
+        title = stringResource(R.string.image_translate_result_title),
+        onDismissRequest = onDismiss,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 240.dp, max = 480.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .pointerInput(Unit) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                            scale = nextScale
+                            offset = if (nextScale > 1f) offset + pan else Offset.Zero
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = stringResource(R.string.image_translate_result_title),
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offset.x
+                            translationY = offset.y
+                        },
+                )
+            }
+            TextButton(
+                text = "关闭",
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
 private fun ResultSection(output: String, onCopy: () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -496,4 +784,15 @@ private fun copyToClipboard(context: Context, text: String) {
     val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     manager.setPrimaryClip(ClipData.newPlainText("译文", text))
     Toast.makeText(context, "已复制到剪贴板", Toast.LENGTH_SHORT).show()
+}
+
+private fun shareImageUri(context: Context, uri: Uri) {
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "image/png"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    runCatching {
+        context.startActivity(Intent.createChooser(intent, context.getString(R.string.image_translate_share)))
+    }
 }

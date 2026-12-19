@@ -75,6 +75,8 @@ private val OPEN_SOURCE_COMPONENTS = listOf(
         url = "https://github.com/kisaragychihaya/ClipTranslate",
     ),
     OpenSourceComponent("llama.cpp", "MIT", "https://github.com/ggml-org/llama.cpp"),
+    OpenSourceComponent("ncnn", "BSD-3-Clause", "https://github.com/Tencent/ncnn"),
+    OpenSourceComponent("PaddleOCR / PP-OCRv5", "Apache-2.0", "https://github.com/PaddlePaddle/PaddleOCR"),
     OpenSourceComponent("Miuix", "Apache-2.0", "https://github.com/compose-miuix-ui/miuix"),
     OpenSourceComponent("Jetpack Compose / AndroidX", "Apache-2.0", "https://developer.android.com/jetpack"),
     OpenSourceComponent("Kotlin", "Apache-2.0", "https://kotlinlang.org"),

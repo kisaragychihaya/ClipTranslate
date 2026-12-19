@@ -84,6 +84,12 @@ android {
         buildConfig = true
     }
 
+    // ncnn 的 PP-OCRv5 模型（.bin / .param）保持不压缩，AAssetManager 可直接 mmap 读取，
+    // 加载更快且无需额外解压缓冲。
+    androidResources {
+        noCompress += listOf("bin", "param")
+    }
+
     // llama.cpp 用 CMake FetchContent 拉源码，构建脚本在 src/main/cpp。
     // version 必须和 CI 里 setup-android 安装的 `cmake;3.22.1` 一致，
     // 否则 AGP 会报 “CMake 3.22.1 not found in SDK”。

@@ -105,6 +105,58 @@ jobs:
                 echo "::warning::.so 里没有 ${marker} 字符串，对应后端可能没编进来"
               fi
             done
+
+            # PP-OCRv5 独立共享库与内置模型资源守卫
+            if ! unzip -l "$apk" | grep -q "lib/arm64-v8a/libcliptranslate_ocr.so"; then
+              echo "::error::$apk 里没有 lib/arm64-v8a/libcliptranslate_ocr.so（ncnn OCR 构建没跑或没被打包）"
+              exit 1
+            fi
+            echo "OK: lib/arm64-v8a/libcliptranslate_ocr.so"
+
+            for ocr_asset in \
+              assets/ocr/PP_OCRv5_mobile_det.ncnn.param \
+              assets/ocr/PP_OCRv5_mobile_det.ncnn.bin \
+              assets/ocr/PP_OCRv5_mobile_rec.ncnn.param \
+              assets/ocr/PP_OCRv5_mobile_rec.ncnn.bin; do
+              if ! unzip -l "$apk" | grep -q "$ocr_asset"; then
+                echo "::error::$apk 里缺少 ${ocr_asset}"
+                exit 1
+              fi
+              echo "OK: ${ocr_asset}"
+            done
+
+            unzip -p "$apk" lib/arm64-v8a/libcliptranslate_ocr.so > /tmp/cliptranslate_ocr.so
+            READELF="${ANDROID_NDK_ROOT:-$ANDROID_HOME/ndk/27.3.13750724}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+            if [ ! -x "$READELF" ]; then
+              READELF="readelf"
+            fi
+            OCR_NEEDED="$("$READELF" -d /tmp/cliptranslate_ocr.so)"
+            for forbidden in "libOpenCL.so" "libomp.so"; do
+              if echo "$OCR_NEEDED" | grep -q "$forbidden"; then
+                echo "::error::libcliptranslate_ocr.so 不应依赖 ${forbidden}（必须独立于 OpenCL/动态 OpenMP）"
+                echo "$OCR_NEEDED"
+                exit 1
+              fi
+            done
+            echo "OK: libcliptranslate_ocr.so 无 libOpenCL.so / libomp.so 依赖"
+
+            # 16KB 内存页对齐检查（Android 15+）
+            for so in /tmp/cliptranslate_jni.so /tmp/cliptranslate_ocr.so; do
+              ALIGN_LINES="$("$READELF" -l "$so" | awk '$1 == "LOAD" { print $NF }')"
+              if [ -z "$ALIGN_LINES" ]; then
+                echo "::error::${so} 未找到 LOAD 段"
+                exit 1
+              fi
+              for align in $ALIGN_LINES; do
+                align_dec=$((align))
+                if [ "$align_dec" -lt 16384 ] || [ $((align_dec % 16384)) -ne 0 ]; then
+                  echo "::error::${so} 的 LOAD 段未按 16KB (0x4000) 对齐: ${align}"
+                  "$READELF" -l "$so"
+                  exit 1
+                fi
+              done
+              echo "OK: $(basename "$so") LOAD 段已 16KB 对齐"
+            done
           done
 
       - name: Upload APK artifact

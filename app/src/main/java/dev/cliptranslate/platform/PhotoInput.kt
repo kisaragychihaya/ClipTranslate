@@ -7,11 +7,11 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import androidx.core.content.FileProvider
-import dev.cliptranslate.local.DecodedImage
 import java.io.File
+import java.io.FileOutputStream
 
-/** 一次解码的产物：喂给推理的 RGB 像素 + 给界面显示的小缩略图。 */
-class DecodedPhoto(val image: DecodedImage, val thumbnail: Bitmap)
+/** 一次解码的产物：转正并降采样后的高清位图 + 给界面显示的小缩略图。 */
+class DecodedPhoto(val bitmap: Bitmap, val thumbnail: Bitmap)
 
 /**
  * 图片翻译的输入侧：拍照落盘、相册取图、解码降采样。
@@ -26,10 +26,10 @@ object PhotoInput {
     private const val DIR_CACHE_IMAGES = "images"
 
     /**
-     * 送进模型的最长边（像素）。手机原图动辄 4000×3000，视觉投影的 patch 数量随分辨率暴涨，
-     * 超过 1024 之后译文质量基本不再提升，只多花时间和内存。
+     * OCR 与原位贴图使用的最长边（像素）。1600px 在清晰度（小字识别与贴字观感）与
+     * 内存/推理耗时之间取得平衡。
      */
-    private const val MAX_EDGE = 1024
+    private const val MAX_EDGE = 1600
 
     /** 界面缩略图的最长边；只是让人确认「选对了图」，没必要按原尺寸画。 */
     private const val THUMB_EDGE = 240
@@ -79,10 +79,25 @@ object PhotoInput {
         val oriented = applyOrientation(decoded, readOrientation(context, uri))
         val scaled = scaleToMaxEdge(oriented, MAX_EDGE)
         return DecodedPhoto(
-            image = scaled.toRgbImage(),
+            bitmap = scaled,
             thumbnail = thumbnailOf(scaled),
         )
     }
+
+    /** 将合成译图保存为 PNG 至 `cacheDir/images/` 并返回 FileProvider URI 供系统分享。 */
+    fun saveForShare(context: Context, bitmap: Bitmap): Uri? = runCatching {
+        val dir = File(context.cacheDir, DIR_CACHE_IMAGES)
+        dir.mkdirs()
+        val file = File(dir, "translated-${System.currentTimeMillis()}.png")
+        FileOutputStream(file).use { out ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        }
+        FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.$AUTHORITY_SUFFIX",
+            file,
+        )
+    }.getOrNull()
 
     /** EXIF 朝向标记；读不到（无 EXIF、非 JPEG）按「不用转」处理。 */
     private fun readOrientation(context: Context, uri: Uri): Int = try {
@@ -130,28 +145,6 @@ object PhotoInput {
         val targetWidth = (source.width * scale).toInt().coerceAtLeast(1)
         val targetHeight = (source.height * scale).toInt().coerceAtLeast(1)
         return Bitmap.createScaledBitmap(source, targetWidth, targetHeight, true)
-    }
-
-    /**
-     * Bitmap（ARGB_8888）→ 紧密排列的 RGB 三字节/像素。
-     *
-     * native 侧按 RGB 直接读，所以在这里一次性摊平：丢掉 alpha（视觉投影不做透明合成，
-     * 透明像素按黑处理即可）比在 JNI 边界上逐像素转换便宜得多。
-     */
-    private fun Bitmap.toRgbImage(): DecodedImage {
-        val bitmapWidth = width
-        val bitmapHeight = height
-        val pixels = IntArray(bitmapWidth * bitmapHeight)
-        getPixels(pixels, 0, bitmapWidth, 0, 0, bitmapWidth, bitmapHeight)
-        val rgb = ByteArray(bitmapWidth * bitmapHeight * 3)
-        var offset = 0
-        for (pixel in pixels) {
-            rgb[offset] = ((pixel shr 16) and 0xFF).toByte()
-            rgb[offset + 1] = ((pixel shr 8) and 0xFF).toByte()
-            rgb[offset + 2] = (pixel and 0xFF).toByte()
-            offset += 3
-        }
-        return DecodedImage(rgb = rgb, width = bitmapWidth, height = bitmapHeight)
     }
 
     /** 与 AndroidManifest 里 FileProvider 的 authorities 保持一致（`${applicationId}.fileprovider`）。 */

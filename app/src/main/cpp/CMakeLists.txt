@@ -64,20 +64,10 @@ set(LLAMA_BUILD_TOOLS    OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_SERVER   OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_APP      OFF CACHE BOOL "" FORCE)
-# mtmd 是 llama.cpp 的多模态库（mtmd.h / mtmd-helper.h），Index-Translate 2B 的
-# 图片翻译走它。b12375 里这个 option 的含义是「tools 树不建时单独建 libmtmd」：
-# 根 CMakeLists 的条件是 LLAMA_BUILD_MTMD AND NOT (LLAMA_BUILD_COMMON AND
-# LLAMA_BUILD_TOOLS)，我们正好两项都 OFF，所以只会 add_subdirectory 一次，不会
-# 和 tools/ 里的那一份重复。
-# 它不会把 common 拖进来（common 才带 httplib/OpenSSL）：mtmd 的依赖只有
-#   PUBLIC  ggml llama Threads::Threads
-#   PRIVATE vendor::{hash,miniaudio,stb,sheredom}
-# 后三个是 header-only 的 INTERFACE target，hash 是 xxhash/sha1/sha256 的小静态库，
-# vendor/CMakeLists.txt 里无条件 add_subdirectory，不受 LLAMA_BUILD_COMMON 影响。
-# MTMD_VIDEO 需要的 sheredom/subprocess 在 LLAMA_SUBPROCESS=OFF 时会被 mtmd 自己的
-# CMakeLists 强制关掉（见下面的 LLAMA_SUBPROCESS），所以不会给 Android 链进
-# ffmpeg/进程相关的代码。
-set(LLAMA_BUILD_MTMD     ON  CACHE BOOL "" FORCE)
+# mtmd 已移除：图片翻译统一走独立的 PP-OCRv5（ncnn）libcliptranslate_ocr.so 预抠字，
+# 再把文本交给任意云端/本地后端翻译并原位回贴。这里关掉 LLAMA_BUILD_MTMD 可减小
+# libcliptranslate_jni.so 体积并省去 CI 编译耗时。
+set(LLAMA_BUILD_MTMD     OFF CACHE BOOL "" FORCE)
 set(LLAMA_OPENSSL        OFF CACHE BOOL "" FORCE)  # OpenSSL 不在 NDK 稳定 API 里
 set(LLAMA_SUBPROCESS     OFF CACHE BOOL "" FORCE)  # 移动端不支持 fork/exec
 # LLAMA_CURL 在这个 tag 里已经废弃（llama_option_depr），不用再传。
@@ -240,16 +230,8 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(llama_cpp)
 
-# FetchContent 会跟着上游一起演进：上游要是把 LLAMA_BUILD_MTMD 改名/删掉，mtmd 目标
-# 就静默不存在，直到链接期才报一堆未定义符号。这里提前红掉，错误信息直接指到原因。
-if(NOT TARGET mtmd)
-    message(FATAL_ERROR
-            "llama.cpp ${LLAMA_CPP_TAG} 里没有 mtmd 目标：LLAMA_BUILD_MTMD 的语义变了，"
-            "需要按新的头文件/CMake 结构重核 app/src/main/cpp/CMakeLists.txt")
-endif()
-
 # ---------------------------------------------------------------------------
-# JNI 库
+# JNI 库（llama.cpp；保持现有 DT_NEEDED=libOpenCL.so 行为）
 # ---------------------------------------------------------------------------
 
 add_library(cliptranslate_jni SHARED cliptranslate_jni.cpp)
@@ -258,20 +240,66 @@ target_compile_options(cliptranslate_jni PRIVATE -O3 -fPIC)
 
 target_include_directories(cliptranslate_jni PRIVATE
         ${llama_cpp_SOURCE_DIR}/include
-        ${llama_cpp_SOURCE_DIR}/ggml/include
-        # mtmd.h / mtmd-helper.h；mtmd 自己也把这一层作为 PUBLIC 头目录，这里写出来是
-        # 为了让 cliptranslate_jni.cpp 的 #include 不依赖链接顺序。
-        ${llama_cpp_SOURCE_DIR}/tools/mtmd)
+        ${llama_cpp_SOURCE_DIR}/ggml/include)
 
 # llama 是静态库，PUBLIC 依赖会带上 ggml / ggml-base / ggml-cpu / ggml-opencl /
 # Threads（ggml_add_backend_library 对静态 backend 用的是 PUBLIC 链接，
 # 所以这里不用单独再链一遍 backend 库），ggml-base 自己会在 Android 上补 dl 和 m。
 # log 是 NDK 的 liblog（__android_log_*）。
-# mtmd 同样是静态库：它的 PUBLIC（ggml llama Threads）和 PRIVATE（vendor::hash 等）
-# 依赖 CMake 都会带进最终链接，不需要在这里重复列。
-target_link_libraries(cliptranslate_jni PRIVATE llama mtmd android log)
+target_link_libraries(cliptranslate_jni PRIVATE llama android log)
 
 # Android 15 起部分设备是 16KB 内存页，未对齐 16KB 的 .so 直接加载失败
 # （NDK r28 才默认打开这个开关，r27 要显式给）。加上它只是让 ELF 段对齐变大，
 # 4KB 页设备照样能加载。
 target_link_options(cliptranslate_jni PRIVATE "-Wl,-z,max-page-size=16384")
+
+# ---------------------------------------------------------------------------
+# ncnn + PP-OCRv5（独立共享库 libcliptranslate_ocr.so）
+#
+# 独立成第二个 .so 是刻意的：libcliptranslate_jni.so 硬依赖 libOpenCL.so，
+# 非高通机型（联发科/Exynos/Tensor 等）无法加载它；OCR 引擎只跑纯 CPU NEON +
+# 静态 OpenMP，绝不链接 llama 或 OpenCL，保证所有 arm64 机型都能做图片抠字与翻译。
+# ---------------------------------------------------------------------------
+set(NCNN_TAG "20261020" CACHE STRING "Tencent/ncnn release tag")
+
+set(NCNN_SHARED_LIB      OFF CACHE BOOL "" FORCE)
+set(NCNN_VULKAN          OFF CACHE BOOL "" FORCE)
+set(NCNN_OPENMP          ON  CACHE BOOL "" FORCE)
+set(NCNN_THREADS         ON  CACHE BOOL "" FORCE)
+set(NCNN_STDIO           ON  CACHE BOOL "" FORCE)
+set(NCNN_STRING          ON  CACHE BOOL "" FORCE)
+set(NCNN_PLATFORM_API    ON  CACHE BOOL "" FORCE)
+set(NCNN_PIXEL           ON  CACHE BOOL "" FORCE)
+set(NCNN_PIXEL_ROTATE    ON  CACHE BOOL "" FORCE)
+set(NCNN_PIXEL_AFFINE    OFF CACHE BOOL "" FORCE)
+set(NCNN_PIXEL_DRAWING   OFF CACHE BOOL "" FORCE)
+set(NCNN_SIMPLEOCV       OFF CACHE BOOL "" FORCE)
+set(NCNN_C_API           OFF CACHE BOOL "" FORCE)
+set(NCNN_BUILD_BENCHMARK OFF CACHE BOOL "" FORCE)
+set(NCNN_BUILD_TOOLS     OFF CACHE BOOL "" FORCE)
+set(NCNN_BUILD_EXAMPLES  OFF CACHE BOOL "" FORCE)
+set(NCNN_BUILD_TESTS     OFF CACHE BOOL "" FORCE)
+set(NCNN_INSTALL_SDK     OFF CACHE BOOL "" FORCE)
+# 防止 ncnn 把 -fno-exceptions / -fno-rtti 作为 PUBLIC 编译选项传播给 cliptranslate_ocr。
+set(NCNN_DISABLE_RTTI      OFF CACHE BOOL "" FORCE)
+set(NCNN_DISABLE_EXCEPTION OFF CACHE BOOL "" FORCE)
+
+FetchContent_Declare(
+        ncnn
+        URL https://github.com/Tencent/ncnn/archive/refs/tags/${NCNN_TAG}.tar.gz
+        ${_fetch_extra}
+)
+# ncnn 根 CMakeLists.txt 开头会在 CMAKE_TOOLCHAIN_FILE 非空时调用
+# find_file(CMAKE_TOOLCHAIN_FILE ...) 把它覆写成 NOTFOUND；这里用局部变量遮蔽，
+# 构建完立即 unset 恢复 cache 变量。
+set(CMAKE_TOOLCHAIN_FILE "")
+FetchContent_MakeAvailable(ncnn)
+unset(CMAKE_TOOLCHAIN_FILE)
+
+add_library(cliptranslate_ocr SHARED ocr_jni.cpp ppocrv5.cpp)
+
+target_compile_options(cliptranslate_ocr PRIVATE -O3 -fPIC)
+
+target_link_libraries(cliptranslate_ocr PRIVATE ncnn android log)
+
+target_link_options(cliptranslate_ocr PRIVATE "-Wl,-z,max-page-size=16384")
